@@ -2,7 +2,7 @@ use crate::service::error::UsecaseError;
 use blog_domain::{
     model::{
         articles::{
-            article::{Article, NewArticle, UpdateArticle},
+            article::{Article, ArticleStatus, NewArticle, UpdateArticle},
             i_article_repository::{ArticleFilter, IArticleRepository},
         },
         common::{item_count::ItemCount, pagination::Pagination},
@@ -45,22 +45,54 @@ where
         Ok(self.article_repository.create(user_id, payload).await?)
     }
 
-    pub async fn find(
-        &self,
-        article_id: Uuid,
-        article_filter: ArticleFilter,
-    ) -> Result<Article, UsecaseError> {
+    /// Business Rule: Anyone can read published articles
+    pub async fn find_published(&self, article_id: Uuid) -> Result<Article, UsecaseError> {
+        let article_filter = ArticleFilter {
+            status: Some(ArticleStatus::Published),
+            ..Default::default()
+        };
+
         Ok(self
             .article_repository
             .find(article_id, article_filter)
             .await?)
     }
 
-    pub async fn all(
+    pub async fn all_published(
         &self,
-        article_filter: ArticleFilter,
+        mut article_filter: ArticleFilter,
         pagination: Pagination,
     ) -> Result<(Vec<Article>, ItemCount), UsecaseError> {
+        article_filter.status = Some(ArticleStatus::Published);
+
+        Ok(self
+            .article_repository
+            .all(article_filter, pagination)
+            .await?)
+    }
+
+    /// Business Rule: A user can read their own articles regardless of status.
+    /// Other users' articles are treated as not found to hide their existence.
+    pub async fn find_own(&self, user_id: Uuid, article_id: Uuid) -> Result<Article, UsecaseError> {
+        let article_filter = ArticleFilter {
+            user_id: Some(user_id),
+            ..Default::default()
+        };
+
+        Ok(self
+            .article_repository
+            .find(article_id, article_filter)
+            .await?)
+    }
+
+    pub async fn all_own(
+        &self,
+        user_id: Uuid,
+        mut article_filter: ArticleFilter,
+        pagination: Pagination,
+    ) -> Result<(Vec<Article>, ItemCount), UsecaseError> {
+        article_filter.user_id = Some(user_id);
+
         Ok(self
             .article_repository
             .all(article_filter, pagination)

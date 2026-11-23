@@ -23,7 +23,7 @@ use blog_app::{
 };
 use blog_domain::model::{
     articles::{
-        article::{NewArticle, UpdateArticle},
+        article::{ArticleStatus, NewArticle, UpdateArticle},
         article_summary::SummaryLanguage,
         i_article_repository::{ArticleFilter, IArticleRepository},
         i_article_summary_repository::IArticleSummaryRepository,
@@ -40,6 +40,18 @@ use validator::Validate;
 pub(crate) struct SummaryQueryParam {
     lang: Option<SummaryLanguage>,
     locale: Option<String>,
+}
+
+/// Public endpoints only serve published articles.
+/// Non-published statuses are available on the `/me` endpoints.
+fn validate_published_only(status: Option<ArticleStatus>) -> Result<(), AppError> {
+    match status {
+        None | Some(ArticleStatus::Published) => Ok(()),
+        Some(status) => Err(AppError::ValidationFailed(format!(
+            "status `{}` is not available on public endpoints, use /me/articles instead",
+            status
+        ))),
+    }
 }
 
 #[tracing::instrument(
@@ -81,7 +93,7 @@ where
     W: ITagRepository,
 {
     let article = article_app_service
-        .find(article_id, ArticleFilter::default())
+        .find_published(article_id)
         .await
         .map_err(AppError::from)?;
 
@@ -98,12 +110,14 @@ where
     T: IArticleRepository,
     U: ITagRepository,
 {
+    validate_published_only(param.filter.status)?;
+
     let mut pagination = param.pagination;
     // To check if there is a next page
     pagination.per_page += 1;
 
     let (mut articles, total) = article_app_service
-        .all(param.filter, pagination.clone())
+        .all_published(param.filter, pagination.clone())
         .await
         .map_err(AppError::from)?;
 
@@ -260,7 +274,7 @@ where
     G: ISummaryGenerator,
 {
     let summary = summary_app_service
-        .find(article_id)
+        .find_published(article_id)
         .await
         .map_err(AppError::from)?;
 
@@ -307,7 +321,10 @@ pub async fn find_articles_by_tag<T>(
 where
     T: IArticlesByTagQueryService,
 {
-    let filter = query_param.filter;
+    validate_published_only(query_param.filter.article_status)?;
+
+    let mut filter = query_param.filter;
+    filter.article_status = Some(ArticleStatus::Published);
     let mut pagination = query_param.pagination;
     // To check if there is a next page
     pagination.per_page += 1;
@@ -326,4 +343,29 @@ where
 
     let body = serde_json::to_string(&paged_body).map_err(|e| AppError::Unknown(e.into()))?;
     Ok(ApiResponse::json(StatusCode::OK, body, None))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_validate_published_only_accepts_published_or_none() {
+        assert!(validate_published_only(None).is_ok());
+        assert!(validate_published_only(Some(ArticleStatus::Published)).is_ok());
+    }
+
+    #[test]
+    fn test_validate_published_only_rejects_non_published() {
+        for status in [
+            ArticleStatus::Draft,
+            ArticleStatus::Private,
+            ArticleStatus::Deleted,
+        ] {
+            assert!(matches!(
+                validate_published_only(Some(status)),
+                Err(AppError::ValidationFailed(_))
+            ));
+        }
+    }
 }

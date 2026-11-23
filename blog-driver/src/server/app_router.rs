@@ -1,5 +1,5 @@
 use crate::{
-    handler::{article, category, comment, image, tag, token, user},
+    handler::{article, category, comment, image, me, tag, token, user},
     middleware::logging::logging_middleware,
     server::app_state::AppState,
     service::cookie_service::CookieService,
@@ -87,8 +87,25 @@ impl AppRouter {
         SummaryRepo: IArticleSummaryRepository,
         SummaryGen: ISummaryGenerator,
     {
+        // shared between the articles and me routers
+        let article_app_service = Arc::new(article_app_service);
+        let article_by_tag_query_service = Arc::new(article_by_tag_query_service);
+        let summary_app_service = Arc::new(summary_app_service);
+
         let token_router = Self::create_token_router::<TokenRepo, UserRepo>();
         let users_router = Self::create_users_router::<TokenRepo, UserRepo>();
+        let me_router = Self::create_me_router::<
+            TokenRepo,
+            ArticleRepo,
+            ArticleByTagQS,
+            TagRep,
+            SummaryRepo,
+            SummaryGen,
+        >(
+            article_app_service.clone(),
+            article_by_tag_query_service.clone(),
+            summary_app_service.clone(),
+        );
         let articles_router = Self::create_articles_router::<
             TokenRepo,
             ArticleRepo,
@@ -114,6 +131,7 @@ impl AppRouter {
             .route("/hello-world", get(|| async { "Hello, world!" }))
             .nest("/token", token_router)
             .nest("/users", users_router)
+            .nest("/me", me_router)
             .nest("/articles", articles_router)
             .nest("/comments", comments_router)
             .nest("/categories", category_router)
@@ -159,10 +177,36 @@ impl AppRouter {
             )
     }
 
+    fn create_me_router<T, U, V, X, S, G>(
+        article_app_service: Arc<ArticleAppService<U, X>>,
+        article_by_tag_query_service: Arc<V>,
+        summary_app_service: Arc<SummaryAppService<U, S, G>>,
+    ) -> Router<AppState>
+    where
+        T: ITokenRepository,
+        U: IArticleRepository,
+        V: IArticlesByTagQueryService,
+        X: ITagRepository,
+        S: IArticleSummaryRepository,
+        G: ISummaryGenerator,
+    {
+        Router::new()
+            .route("/articles", get(me::all_my_articles::<U, T, X>))
+            .route("/articles/tags", get(me::find_my_articles_by_tag::<V, T>))
+            .route("/articles/:article_id", get(me::find_my_article::<U, T, X>))
+            .route(
+                "/articles/:article_id/summary",
+                get(me::find_my_summary::<U, T, S, G>),
+            )
+            .route_layer(Extension(summary_app_service))
+            .route_layer(Extension(article_app_service))
+            .route_layer(Extension(article_by_tag_query_service))
+    }
+
     fn create_articles_router<T, U, V, X, S, G>(
-        article_app_service: ArticleAppService<U, X>,
-        article_by_tag_query_service: V,
-        summary_app_service: SummaryAppService<U, S, G>,
+        article_app_service: Arc<ArticleAppService<U, X>>,
+        article_by_tag_query_service: Arc<V>,
+        summary_app_service: Arc<SummaryAppService<U, S, G>>,
     ) -> Router<AppState>
     where
         T: ITokenRepository,
@@ -191,9 +235,9 @@ impl AppRouter {
                     .delete(article::delete_summary::<U, T, S, G>),
             )
             .route("/tags", get(article::find_articles_by_tag::<V>))
-            .route_layer(Extension(Arc::new(summary_app_service)))
-            .route_layer(Extension(Arc::new(article_app_service)))
-            .route_layer(Extension(Arc::new(article_by_tag_query_service)))
+            .route_layer(Extension(summary_app_service))
+            .route_layer(Extension(article_app_service))
+            .route_layer(Extension(article_by_tag_query_service))
     }
 
     fn create_comments_router<T, U>(comment_app_service: CommentAppService<T>) -> Router<AppState>
@@ -262,3 +306,7 @@ impl AppRouter {
             .route_layer(Extension(Arc::new(image_app_service)))
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "database-test")]
+mod test;
