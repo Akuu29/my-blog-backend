@@ -407,6 +407,7 @@ dependencies = [
  "serde_with",
  "sqlx",
  "thiserror 2.0.18",
+ "tokio",
  "uuid",
  "validator",
 ]
