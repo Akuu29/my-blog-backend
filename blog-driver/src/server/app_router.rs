@@ -12,16 +12,18 @@ use axum::{
 use blog_app::{
     llm::i_summary_generator::ISummaryGenerator,
     query_service::{
-        articles_by_tag::i_articles_by_tag_query_service::IArticlesByTagQueryService,
+        article_list::i_article_list_query_service::IArticleListQueryService,
         tags_attached_article::i_tags_attached_article_query_service::ITagsAttachedArticleQueryService,
     },
     service::{
-        articles::article_app_service::ArticleAppService,
+        articles::{ArticleAppService, ArticleListAppService},
         categories::category_app_service::CategoryAppService,
         comments::comment_app_service::CommentAppService,
         images::image_app_service::ImageAppService,
-        summaries::summary_app_service::SummaryAppService, tags::tag_app_service::TagAppService,
-        tokens::token_app_service::TokenAppService, users::user_app_service::UserAppService,
+        summaries::summary_app_service::SummaryAppService,
+        tags::tag_app_service::TagAppService,
+        tokens::token_app_service::TokenAppService,
+        users::user_app_service::UserAppService,
     },
 };
 use blog_domain::config::EmailConfig;
@@ -52,7 +54,7 @@ impl AppRouter {
         CommentRepo,
         CategoryRepo,
         TagRep,
-        ArticleByTagQS,
+        ArticleListQS,
         TagsAttachedArticleQS,
         ImageRepo,
         SummaryRepo,
@@ -68,7 +70,7 @@ impl AppRouter {
         comment_app_service: CommentAppService<CommentRepo>,
         category_app_service: CategoryAppService<CategoryRepo>,
         tag_app_service: TagAppService<TagRep>,
-        article_by_tag_query_service: ArticleByTagQS,
+        article_list_app_service: ArticleListAppService<ArticleListQS>,
         tags_attached_article_query_service: TagsAttachedArticleQS,
         image_app_service: ImageAppService<ImageRepo>,
         summary_app_service: SummaryAppService<ArticleRepo, SummaryRepo, SummaryGen>,
@@ -81,7 +83,7 @@ impl AppRouter {
         CommentRepo: ICommentRepository,
         CategoryRepo: ICategoryRepository,
         TagRep: ITagRepository,
-        ArticleByTagQS: IArticlesByTagQueryService,
+        ArticleListQS: IArticleListQueryService,
         TagsAttachedArticleQS: ITagsAttachedArticleQueryService,
         ImageRepo: IImageRepository,
         SummaryRepo: IArticleSummaryRepository,
@@ -89,7 +91,7 @@ impl AppRouter {
     {
         // shared between the articles and me routers
         let article_app_service = Arc::new(article_app_service);
-        let article_by_tag_query_service = Arc::new(article_by_tag_query_service);
+        let article_list_app_service = Arc::new(article_list_app_service);
         let summary_app_service = Arc::new(summary_app_service);
 
         let token_router = Self::create_token_router::<TokenRepo, UserRepo>();
@@ -97,25 +99,25 @@ impl AppRouter {
         let me_router = Self::create_me_router::<
             TokenRepo,
             ArticleRepo,
-            ArticleByTagQS,
+            ArticleListQS,
             TagRep,
             SummaryRepo,
             SummaryGen,
         >(
             article_app_service.clone(),
-            article_by_tag_query_service.clone(),
+            article_list_app_service.clone(),
             summary_app_service.clone(),
         );
         let articles_router = Self::create_articles_router::<
             TokenRepo,
             ArticleRepo,
-            ArticleByTagQS,
+            ArticleListQS,
             TagRep,
             SummaryRepo,
             SummaryGen,
         >(
             article_app_service,
-            article_by_tag_query_service,
+            article_list_app_service,
             summary_app_service,
         );
         let comments_router =
@@ -179,20 +181,19 @@ impl AppRouter {
 
     fn create_me_router<T, U, V, X, S, G>(
         article_app_service: Arc<ArticleAppService<U, X>>,
-        article_by_tag_query_service: Arc<V>,
+        article_list_app_service: Arc<ArticleListAppService<V>>,
         summary_app_service: Arc<SummaryAppService<U, S, G>>,
     ) -> Router<AppState>
     where
         T: ITokenRepository,
         U: IArticleRepository,
-        V: IArticlesByTagQueryService,
+        V: IArticleListQueryService,
         X: ITagRepository,
         S: IArticleSummaryRepository,
         G: ISummaryGenerator,
     {
         Router::new()
-            .route("/articles", get(me::all_my_articles::<U, T, X>))
-            .route("/articles/tags", get(me::find_my_articles_by_tag::<V, T>))
+            .route("/articles", get(me::all_my_articles::<V, T>))
             .route("/articles/:article_id", get(me::find_my_article::<U, T, X>))
             .route(
                 "/articles/:article_id/summary",
@@ -200,18 +201,18 @@ impl AppRouter {
             )
             .route_layer(Extension(summary_app_service))
             .route_layer(Extension(article_app_service))
-            .route_layer(Extension(article_by_tag_query_service))
+            .route_layer(Extension(article_list_app_service))
     }
 
     fn create_articles_router<T, U, V, X, S, G>(
         article_app_service: Arc<ArticleAppService<U, X>>,
-        article_by_tag_query_service: Arc<V>,
+        article_list_app_service: Arc<ArticleListAppService<V>>,
         summary_app_service: Arc<SummaryAppService<U, S, G>>,
     ) -> Router<AppState>
     where
         T: ITokenRepository,
         U: IArticleRepository,
-        V: IArticlesByTagQueryService,
+        V: IArticleListQueryService,
         X: ITagRepository,
         S: IArticleSummaryRepository,
         G: ISummaryGenerator,
@@ -219,7 +220,7 @@ impl AppRouter {
         Router::new()
             .route(
                 "/",
-                get(article::all_articles::<U, X>).post(article::create_article::<U, T, X>),
+                get(article::all_articles::<V>).post(article::create_article::<U, T, X>),
             )
             .route(
                 "/:article_id",
@@ -234,10 +235,9 @@ impl AppRouter {
                     .post(article::generate_summary::<U, T, S, G>)
                     .delete(article::delete_summary::<U, T, S, G>),
             )
-            .route("/tags", get(article::find_articles_by_tag::<V>))
             .route_layer(Extension(summary_app_service))
             .route_layer(Extension(article_app_service))
-            .route_layer(Extension(article_by_tag_query_service))
+            .route_layer(Extension(article_list_app_service))
     }
 
     fn create_comments_router<T, U>(comment_app_service: CommentAppService<T>) -> Router<AppState>

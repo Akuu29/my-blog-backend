@@ -5,7 +5,7 @@ use blog_domain::{
             article::{Article, ArticleStatus, NewArticle, UpdateArticle},
             i_article_repository::{ArticleFilter, IArticleRepository},
         },
-        common::{item_count::ItemCount, pagination::Pagination},
+        common::pagination::Pagination,
         tags::i_tag_repository::{ITagRepository, TagFilter},
     },
     service::articles::ArticleService,
@@ -58,19 +58,6 @@ where
             .await?)
     }
 
-    pub async fn all_published(
-        &self,
-        mut article_filter: ArticleFilter,
-        pagination: Pagination,
-    ) -> Result<(Vec<Article>, ItemCount), UsecaseError> {
-        article_filter.status = Some(ArticleStatus::Published);
-
-        Ok(self
-            .article_repository
-            .all(article_filter, pagination)
-            .await?)
-    }
-
     /// Business Rule: A user can read their own articles regardless of status.
     /// Other users' articles are treated as not found to hide their existence.
     pub async fn find_own(&self, user_id: Uuid, article_id: Uuid) -> Result<Article, UsecaseError> {
@@ -82,20 +69,6 @@ where
         Ok(self
             .article_repository
             .find(article_id, article_filter)
-            .await?)
-    }
-
-    pub async fn all_own(
-        &self,
-        user_id: Uuid,
-        mut article_filter: ArticleFilter,
-        pagination: Pagination,
-    ) -> Result<(Vec<Article>, ItemCount), UsecaseError> {
-        article_filter.user_id = Some(user_id);
-
-        Ok(self
-            .article_repository
-            .all(article_filter, pagination)
             .await?)
     }
 

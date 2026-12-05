@@ -10,7 +10,7 @@ use blog_adapter::{
         comments::comment_repository::CommentRepository,
         images::image_repository::ImageRepository,
         query_service::{
-            articles_by_tag::articles_tag_query_service::ArticlesByTagQueryService,
+            article_list::article_list_query_service::ArticleListQueryService,
             tags_attached_article::tags_attached_article_query_service::TagsAttachedArticleQueryService,
         },
         tags::tag_repository::TagRepository,
@@ -20,11 +20,16 @@ use blog_adapter::{
     llm::summary_generator::SummaryGenerator,
 };
 use blog_app::service::{
-    articles::article_app_service::ArticleAppService,
+    articles::{
+        article_app_service::ArticleAppService, article_list_app_service::ArticleListAppService,
+    },
     categories::category_app_service::CategoryAppService,
-    comments::comment_app_service::CommentAppService, images::image_app_service::ImageAppService,
-    summaries::summary_app_service::SummaryAppService, tags::tag_app_service::TagAppService,
-    tokens::token_app_service::TokenAppService, users::user_app_service::UserAppService,
+    comments::comment_app_service::CommentAppService,
+    images::image_app_service::ImageAppService,
+    summaries::summary_app_service::SummaryAppService,
+    tags::tag_app_service::TagAppService,
+    tokens::token_app_service::TokenAppService,
+    users::user_app_service::UserAppService,
 };
 use http::{
     HeaderValue,
@@ -91,8 +96,9 @@ pub async fn run() {
     );
 
     // query services
-    let article_by_tag_query_service = ArticlesByTagQueryService::new(pool.clone());
     let tags_attached_article_query_service = TagsAttachedArticleQueryService::new(pool.clone());
+    let article_list_app_service =
+        ArticleListAppService::new(ArticleListQueryService::new(pool.clone()));
 
     // cookie service (It is a driver layer service)
     let cookie_service = CookieService::new(config.cookie_config);
@@ -130,7 +136,7 @@ pub async fn run() {
         comment_app_service,
         category_app_service,
         tag_app_service,
-        article_by_tag_query_service,
+        article_list_app_service,
         tags_attached_article_query_service,
         image_app_service,
         summary_app_service,

@@ -14,10 +14,10 @@ use axum::{
 
 use blog_app::{
     llm::i_summary_generator::ISummaryGenerator,
-    query_service::articles_by_tag::i_articles_by_tag_query_service::{
-        ArticlesByTagFilter, IArticlesByTagQueryService,
+    query_service::article_list::i_article_list_query_service::{
+        ArticleListFilter, IArticleListQueryService,
     },
-    service::articles::article_app_service::ArticleAppService,
+    service::articles::{ArticleAppService, ArticleListAppService},
     service::summaries::summary_app_service::SummaryAppService,
     service::tokens::token_app_service::TokenAppService,
 };
@@ -25,7 +25,7 @@ use blog_domain::model::{
     articles::{
         article::{ArticleStatus, NewArticle, UpdateArticle},
         article_summary::SummaryLanguage,
-        i_article_repository::{ArticleFilter, IArticleRepository},
+        i_article_repository::IArticleRepository,
         i_article_summary_repository::IArticleSummaryRepository,
     },
     tags::i_tag_repository::ITagRepository,
@@ -101,14 +101,13 @@ where
     Ok(ApiResponse::json(StatusCode::OK, body, None))
 }
 
-#[tracing::instrument(name = "all_articles", skip(article_app_service))]
-pub async fn all_articles<T, U>(
-    Extension(article_app_service): Extension<Arc<ArticleAppService<T, U>>>,
-    ValidatedQueryParam(param): ValidatedQueryParam<PagedFilterQueryParam<ArticleFilter>>,
+#[tracing::instrument(name = "all_articles", skip(article_list_app_service))]
+pub async fn all_articles<Q>(
+    Extension(article_list_app_service): Extension<Arc<ArticleListAppService<Q>>>,
+    ValidatedQueryParam(param): ValidatedQueryParam<PagedFilterQueryParam<ArticleListFilter>>,
 ) -> Result<impl IntoResponse, AppError>
 where
-    T: IArticleRepository,
-    U: ITagRepository,
+    Q: IArticleListQueryService,
 {
     validate_published_only(param.filter.status)?;
 
@@ -116,7 +115,7 @@ where
     // To check if there is a next page
     pagination.per_page += 1;
 
-    let (mut articles, total) = article_app_service
+    let (mut articles, total) = article_list_app_service
         .all_published(param.filter, pagination.clone())
         .await
         .map_err(AppError::from)?;
@@ -311,43 +310,46 @@ where
     Ok(ApiResponse::<()>::new(StatusCode::NO_CONTENT, None, None))
 }
 
-#[tracing::instrument(name = "find_articles_by_tag", skip(articles_by_tag_query_service))]
-pub async fn find_articles_by_tag<T>(
-    Extension(articles_by_tag_query_service): Extension<Arc<T>>,
-    ValidatedQueryParam(query_param): ValidatedQueryParam<
-        PagedFilterQueryParam<ArticlesByTagFilter>,
-    >,
-) -> Result<impl IntoResponse, AppError>
-where
-    T: IArticlesByTagQueryService,
-{
-    validate_published_only(query_param.filter.article_status)?;
-
-    let mut filter = query_param.filter;
-    filter.article_status = Some(ArticleStatus::Published);
-    let mut pagination = query_param.pagination;
-    // To check if there is a next page
-    pagination.per_page += 1;
-
-    let (mut articles, total) = articles_by_tag_query_service
-        .find_article_title_by_tag(filter, pagination.clone())
-        .await
-        .map_err(AppError::from)?;
-
-    let has_next = articles.len() == pagination.per_page as usize;
-    if has_next {
-        articles.pop();
-    }
-    let next_cursor = articles.last().map(|article| article.id).or(None);
-    let paged_body = PagedBody::new(articles, next_cursor, has_next, total.value());
-
-    let body = serde_json::to_string(&paged_body).map_err(|e| AppError::Unknown(e.into()))?;
-    Ok(ApiResponse::json(StatusCode::OK, body, None))
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use blog_app::query_service::article_list::i_article_list_query_service::ArticleSort;
+
+    fn parse_list_query(query: &str) -> PagedFilterQueryParam<ArticleListFilter> {
+        // same config as ValidatedQueryParam
+        serde_qs::Config::new(5, false)
+            .deserialize_str(query)
+            .unwrap()
+    }
+
+    #[test]
+    fn test_list_query_parses_all_filters() {
+        let tag1 = Uuid::new_v4();
+        let tag2 = Uuid::new_v4();
+        let param = parse_list_query(&format!(
+            "tagIds[0]={}&tagIds[1]={}&titleContains=rust&createdFrom=2026-10-01T00:00:00%2B09:00&createdTo=2026-11-01T00:00:00Z&sort=updated_desc&perPage=10",
+            tag1, tag2
+        ));
+        assert_eq!(param.filter.tag_ids, vec![tag1, tag2]);
+        assert_eq!(param.filter.title_contains.as_deref(), Some("rust"));
+        assert_eq!(
+            param.filter.created_from.unwrap().to_rfc3339(),
+            "2026-10-01T00:00:00+09:00"
+        );
+        assert_eq!(
+            param.filter.created_to.unwrap().to_rfc3339(),
+            "2026-11-01T00:00:00+00:00"
+        );
+        assert_eq!(param.filter.sort, ArticleSort::UpdatedDesc);
+        assert_eq!(param.pagination.per_page, 10);
+    }
+
+    #[test]
+    fn test_list_query_defaults() {
+        let param = parse_list_query("");
+        assert!(param.filter.tag_ids.is_empty());
+        assert_eq!(param.filter.sort, ArticleSort::CreatedDesc);
+    }
 
     #[test]
     fn test_validate_published_only_accepts_published_or_none() {

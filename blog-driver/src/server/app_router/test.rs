@@ -15,7 +15,7 @@ use blog_adapter::{
     db::{
         article_summaries::article_summary_repository::ArticleSummaryRepository,
         articles::article_repository::ArticleRepository,
-        query_service::articles_by_tag::articles_tag_query_service::ArticlesByTagQueryService,
+        query_service::article_list::article_list_query_service::ArticleListQueryService,
         tags::tag_repository::TagRepository,
     },
     idp::tokens::token_repository::TokenRepository,
@@ -24,7 +24,7 @@ use blog_app::{
     config::TokenConfig,
     llm::{error::SummaryGeneratorError, i_summary_generator::ISummaryGenerator},
     service::{
-        articles::article_app_service::ArticleAppService,
+        articles::{ArticleAppService, ArticleListAppService},
         summaries::summary_app_service::SummaryAppService,
         tokens::token_app_service::TokenAppService,
     },
@@ -187,7 +187,9 @@ fn build_router(pool: PgPool, token_app_service: TokenAppService<TokenRepository
         ArticleRepository::new(pool.clone()),
         TagRepository::new(pool.clone()),
     ));
-    let article_by_tag_query_service = Arc::new(ArticlesByTagQueryService::new(pool.clone()));
+    let article_list_app_service = Arc::new(ArticleListAppService::new(
+        ArticleListQueryService::new(pool.clone()),
+    ));
     let summary_app_service = Arc::new(SummaryAppService::new(
         ArticleRepository::new(pool.clone()),
         ArticleSummaryRepository::new(pool.clone()),
@@ -197,25 +199,25 @@ fn build_router(pool: PgPool, token_app_service: TokenAppService<TokenRepository
     let me_router = AppRouter::create_me_router::<
         TokenRepository,
         ArticleRepository,
-        ArticlesByTagQueryService,
+        ArticleListQueryService,
         TagRepository,
         ArticleSummaryRepository,
         StubSummaryGenerator,
     >(
         article_app_service.clone(),
-        article_by_tag_query_service.clone(),
+        article_list_app_service.clone(),
         summary_app_service.clone(),
     );
     let articles_router = AppRouter::create_articles_router::<
         TokenRepository,
         ArticleRepository,
-        ArticlesByTagQueryService,
+        ArticleListQueryService,
         TagRepository,
         ArticleSummaryRepository,
         StubSummaryGenerator,
     >(
         article_app_service,
-        article_by_tag_query_service,
+        article_list_app_service,
         summary_app_service,
     );
 
@@ -353,10 +355,7 @@ async fn test_public_list_by_tag_rejects_non_published_status() {
     let f = Fixture::new().await;
     let (status, _) = f
         .get(
-            &format!(
-                "/articles/tags?tagIds[0]={}&articleStatus=private",
-                f.me.tag_id
-            ),
+            &format!("/articles?tagIds[0]={}&status=private", f.me.tag_id),
             None,
         )
         .await;
@@ -369,7 +368,7 @@ async fn test_public_list_by_tag_returns_only_published() {
     let (status, body) = f
         .get(
             &format!(
-                "/articles/tags?tagIds[0]={}&tagIds[1]={}",
+                "/articles?tagIds[0]={}&tagIds[1]={}",
                 f.me.tag_id, f.other.tag_id
             ),
             f.my_token(),
@@ -380,6 +379,31 @@ async fn test_public_list_by_tag_returns_only_published() {
         item_ids(&body),
         HashSet::from([f.me.published_id, f.other.published_id])
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_public_list_embeds_tags() {
+    let f = Fixture::new().await;
+    let (status, body) = f
+        .get(&format!("/articles?userId={}", f.me.user_id), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let item = &body["items"][0];
+    assert_eq!(item["tags"][0]["id"], f.me.tag_id.to_string());
+    assert!(item["category"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_removed_by_tag_endpoints_are_gone() {
+    let f = Fixture::new().await;
+    let tag_query = format!("tags?tagIds[0]={}", f.me.tag_id);
+    let (status, _) = f.get(&format!("/articles/{}", tag_query), None).await;
+    // `/articles/tags` is now matched by `/articles/:article_id` and rejected as an invalid id
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = f
+        .get(&format!("/me/articles/{}", tag_query), f.my_token())
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -402,7 +426,7 @@ async fn test_me_requires_valid_token() {
     let f = Fixture::new().await;
     let uris = [
         "/me/articles".to_string(),
-        format!("/me/articles/tags?tagIds[0]={}", f.me.tag_id),
+        format!("/me/articles?tagIds[0]={}", f.me.tag_id),
         format!("/me/articles/{}", f.me.draft_id),
         format!("/me/articles/{}/summary", f.me.draft_id),
     ];
@@ -477,7 +501,7 @@ async fn test_me_list_by_tag_returns_only_own_articles() {
     let (status, body) = f
         .get(
             &format!(
-                "/me/articles/tags?tagIds[0]={}&tagIds[1]={}&userId={}",
+                "/me/articles?tagIds[0]={}&tagIds[1]={}&userId={}",
                 f.me.tag_id, f.other.tag_id, f.other.user_id
             ),
             f.my_token(),
