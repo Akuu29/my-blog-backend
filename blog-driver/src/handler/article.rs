@@ -14,10 +14,8 @@ use axum::{
 
 use blog_app::{
     llm::i_summary_generator::ISummaryGenerator,
-    query_service::article_list::i_article_list_query_service::{
-        ArticleListFilter, IArticleListQueryService,
-    },
-    service::articles::{ArticleAppService, ArticleListAppService},
+    query_service::article::i_article_query_service::{ArticleListFilter, IArticleQueryService},
+    service::articles::{ArticleCommandAppService, ArticleQueryAppService},
     service::summaries::summary_app_service::SummaryAppService,
     service::tokens::token_app_service::TokenAppService,
 };
@@ -56,10 +54,10 @@ fn validate_published_only(status: Option<ArticleStatus>) -> Result<(), AppError
 
 #[tracing::instrument(
     name = "create_article",
-    skip(article_app_service, token_app_service, token)
+    skip(article_command_app_service, token_app_service, token)
 )]
 pub async fn create_article<T, U, W>(
-    Extension(article_app_service): Extension<Arc<ArticleAppService<T, W>>>,
+    Extension(article_command_app_service): Extension<Arc<ArticleCommandAppService<T, W>>>,
     Extension(token_app_service): Extension<Arc<TokenAppService<U>>>,
     AuthToken(token): AuthToken<AccessTokenString>,
     ValidatedJson(payload): ValidatedJson<NewArticle>,
@@ -74,7 +72,7 @@ where
         .await
         .map_err(AppError::from)?;
 
-    let article = article_app_service
+    let article = article_command_app_service
         .create(access_token_data.claims.sub(), payload)
         .await
         .map_err(AppError::from)?;
@@ -83,16 +81,15 @@ where
     Ok(ApiResponse::json(StatusCode::CREATED, body, None))
 }
 
-#[tracing::instrument(name = "find_article", skip(article_app_service))]
-pub async fn find_article<T, W>(
-    Extension(article_app_service): Extension<Arc<ArticleAppService<T, W>>>,
+#[tracing::instrument(name = "find_article", skip(article_query_app_service))]
+pub async fn find_article<Q>(
+    Extension(article_query_app_service): Extension<Arc<ArticleQueryAppService<Q>>>,
     Path(article_id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError>
 where
-    T: IArticleRepository,
-    W: ITagRepository,
+    Q: IArticleQueryService,
 {
-    let article = article_app_service
+    let article = article_query_app_service
         .find_published(article_id)
         .await
         .map_err(AppError::from)?;
@@ -101,13 +98,13 @@ where
     Ok(ApiResponse::json(StatusCode::OK, body, None))
 }
 
-#[tracing::instrument(name = "all_articles", skip(article_list_app_service))]
+#[tracing::instrument(name = "all_articles", skip(article_query_app_service))]
 pub async fn all_articles<Q>(
-    Extension(article_list_app_service): Extension<Arc<ArticleListAppService<Q>>>,
+    Extension(article_query_app_service): Extension<Arc<ArticleQueryAppService<Q>>>,
     ValidatedQueryParam(param): ValidatedQueryParam<PagedFilterQueryParam<ArticleListFilter>>,
 ) -> Result<impl IntoResponse, AppError>
 where
-    Q: IArticleListQueryService,
+    Q: IArticleQueryService,
 {
     validate_published_only(param.filter.status)?;
 
@@ -115,7 +112,7 @@ where
     // To check if there is a next page
     pagination.per_page += 1;
 
-    let (mut articles, total) = article_list_app_service
+    let (mut articles, total) = article_query_app_service
         .all_published(param.filter, pagination.clone())
         .await
         .map_err(AppError::from)?;
@@ -133,10 +130,10 @@ where
 
 #[tracing::instrument(
     name = "update_article",
-    skip(article_app_service, token_app_service, token)
+    skip(article_command_app_service, token_app_service, token)
 )]
 pub async fn update_article<T, U, W>(
-    Extension(article_app_service): Extension<Arc<ArticleAppService<T, W>>>,
+    Extension(article_command_app_service): Extension<Arc<ArticleCommandAppService<T, W>>>,
     Extension(token_app_service): Extension<Arc<TokenAppService<U>>>,
     Path(article_id): Path<Uuid>,
     AuthToken(token): AuthToken<AccessTokenString>,
@@ -154,7 +151,7 @@ where
 
     let user_id = access_token_data.claims.sub();
 
-    let article = article_app_service
+    let article = article_command_app_service
         .update_with_auth(user_id, article_id, payload)
         .await
         .map_err(AppError::from)?;
@@ -165,10 +162,10 @@ where
 
 #[tracing::instrument(
     name = "delete_article",
-    skip(article_app_service, token_app_service, token)
+    skip(article_command_app_service, token_app_service, token)
 )]
 pub async fn delete_article<T, U, V>(
-    Extension(article_app_service): Extension<Arc<ArticleAppService<T, V>>>,
+    Extension(article_command_app_service): Extension<Arc<ArticleCommandAppService<T, V>>>,
     Extension(token_app_service): Extension<Arc<TokenAppService<U>>>,
     AuthToken(token): AuthToken<AccessTokenString>,
     Path(article_id): Path<Uuid>,
@@ -185,7 +182,7 @@ where
 
     let user_id = access_token_data.claims.sub();
 
-    article_app_service
+    article_command_app_service
         .delete_with_auth(user_id, article_id)
         .await
         .map(|_| ApiResponse::<()>::new(StatusCode::NO_CONTENT, None, None))
@@ -196,11 +193,11 @@ where
 
 #[tracing::instrument(
     name = "attach_tags",
-    skip(article_app_service, token_app_service, token)
+    skip(article_command_app_service, token_app_service, token)
 )]
 pub async fn attach_tags<T, U, V>(
     Extension(token_app_service): Extension<Arc<TokenAppService<T>>>,
-    Extension(article_app_service): Extension<Arc<ArticleAppService<U, V>>>,
+    Extension(article_command_app_service): Extension<Arc<ArticleCommandAppService<U, V>>>,
     AuthToken(token): AuthToken<AccessTokenString>,
     Path(article_id): Path<Uuid>,
     Json(tag_ids): Json<Vec<Uuid>>,
@@ -217,7 +214,7 @@ where
 
     let user_id = access_token_data.claims.sub();
 
-    article_app_service
+    article_command_app_service
         .attach_tags_with_auth(user_id, article_id, tag_ids)
         .await
         .map_err(AppError::from)?;
@@ -313,7 +310,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
-    use blog_app::query_service::article_list::i_article_list_query_service::ArticleSort;
+    use blog_app::query_service::article::i_article_query_service::ArticleSort;
 
     fn parse_list_query(query: &str) -> PagedFilterQueryParam<ArticleListFilter> {
         // same config as ValidatedQueryParam

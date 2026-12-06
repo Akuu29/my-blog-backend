@@ -15,7 +15,7 @@ use blog_adapter::{
     db::{
         article_summaries::article_summary_repository::ArticleSummaryRepository,
         articles::article_repository::ArticleRepository,
-        query_service::article_list::article_list_query_service::ArticleListQueryService,
+        query_service::article::article_query_service::ArticleQueryService,
         tags::tag_repository::TagRepository,
     },
     idp::tokens::token_repository::TokenRepository,
@@ -24,7 +24,7 @@ use blog_app::{
     config::TokenConfig,
     llm::{error::SummaryGeneratorError, i_summary_generator::ISummaryGenerator},
     service::{
-        articles::{ArticleAppService, ArticleListAppService},
+        articles::{ArticleCommandAppService, ArticleQueryAppService},
         summaries::summary_app_service::SummaryAppService,
         tokens::token_app_service::TokenAppService,
     },
@@ -183,12 +183,12 @@ impl UserArticles {
 }
 
 fn build_router(pool: PgPool, token_app_service: TokenAppService<TokenRepository>) -> Router {
-    let article_app_service = Arc::new(ArticleAppService::new(
+    let article_command_app_service = Arc::new(ArticleCommandAppService::new(
         ArticleRepository::new(pool.clone()),
         TagRepository::new(pool.clone()),
     ));
-    let article_list_app_service = Arc::new(ArticleListAppService::new(
-        ArticleListQueryService::new(pool.clone()),
+    let article_query_app_service = Arc::new(ArticleQueryAppService::new(
+        ArticleQueryService::new(pool.clone()),
     ));
     let summary_app_service = Arc::new(SummaryAppService::new(
         ArticleRepository::new(pool.clone()),
@@ -199,25 +199,23 @@ fn build_router(pool: PgPool, token_app_service: TokenAppService<TokenRepository
     let me_router = AppRouter::create_me_router::<
         TokenRepository,
         ArticleRepository,
-        ArticleListQueryService,
-        TagRepository,
+        ArticleQueryService,
         ArticleSummaryRepository,
         StubSummaryGenerator,
     >(
-        article_app_service.clone(),
-        article_list_app_service.clone(),
+        article_query_app_service.clone(),
         summary_app_service.clone(),
     );
     let articles_router = AppRouter::create_articles_router::<
         TokenRepository,
         ArticleRepository,
-        ArticleListQueryService,
+        ArticleQueryService,
         TagRepository,
         ArticleSummaryRepository,
         StubSummaryGenerator,
     >(
-        article_app_service,
-        article_list_app_service,
+        article_command_app_service,
+        article_query_app_service,
         summary_app_service,
     );
 
@@ -306,6 +304,8 @@ async fn test_public_find_published_article_without_token() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["id"], f.other.published_id.to_string());
+    assert_eq!(body["tags"][0]["id"], f.other.tag_id.to_string());
+    assert!(body["category"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -482,6 +482,7 @@ async fn test_me_find_own_draft() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["id"], f.me.draft_id.to_string());
+    assert_eq!(body["tags"][0]["id"], f.me.tag_id.to_string());
 }
 
 #[tokio::test(flavor = "multi_thread")]

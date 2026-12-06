@@ -3,11 +3,11 @@ use serde::Serialize;
 use sqlx::types::chrono::{DateTime, Local};
 use uuid::Uuid;
 
-/// An article in the article list, with its category and tags embedded
-/// so that clients do not need to fetch them per article.
+/// Read model of an article for both list and single article responses.
+/// Category and tags are embedded so that clients do not need to fetch them per article.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct ArticleListItem {
+pub struct ArticleView {
     pub id: Uuid,
     pub user_id: Uuid,
     pub title: Option<String>,

@@ -1,8 +1,10 @@
 use async_trait::async_trait;
 use blog_app::query_service::{
-    article_list::{
-        article_list_dto::{ArticleCategoryRef, ArticleListItem, ArticleTagRef},
-        i_article_list_query_service::{ArticleListFilter, ArticleSort, IArticleListQueryService},
+    article::{
+        article_view::{ArticleCategoryRef, ArticleTagRef, ArticleView},
+        i_article_query_service::{
+            ArticleFindFilter, ArticleListFilter, ArticleSort, IArticleQueryService,
+        },
     },
     error::QueryServiceError,
 };
@@ -19,12 +21,12 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
-pub struct ArticleListQueryService {
+pub struct ArticleQueryService {
     pool: sqlx::PgPool,
 }
 
 #[derive(FromRow)]
-struct ArticleListRow {
+struct ArticleViewRow {
     id: Uuid,
     user_id: Uuid,
     title: Option<String>,
@@ -42,6 +44,23 @@ struct ArticleTagRow {
     id: Uuid,
     name: String,
 }
+
+/// Select clause shared by find and all. Conditions are appended after `WHERE TRUE`.
+const SELECT_ARTICLE_VIEW: &str = r#"
+    SELECT
+        a.id,
+        a.user_id,
+        a.title,
+        a.body,
+        a.status,
+        a.category_id,
+        c.name AS category_name,
+        a.created_at,
+        a.updated_at
+    FROM articles AS a
+    LEFT JOIN categories AS c ON c.id = a.category_id
+    WHERE TRUE
+"#;
 
 /// Escape LIKE wildcards so that the input is matched literally.
 /// Backslash is the default escape character in both PostgreSQL and CockroachDB.
@@ -65,7 +84,7 @@ fn sort_spec(sort: ArticleSort) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-impl ArticleListQueryService {
+impl ArticleQueryService {
     pub fn new(pool: sqlx::PgPool) -> Self {
         Self { pool }
     }
@@ -141,35 +160,77 @@ impl ArticleListQueryService {
 
         Ok(tags)
     }
+
+    /// convert rows to views with their tags
+    async fn into_views(
+        &self,
+        rows: Vec<ArticleViewRow>,
+    ) -> Result<Vec<ArticleView>, QueryServiceError> {
+        // find tags of the articles in a single query to avoid N+1
+        let mut tags = self
+            .find_tags(rows.iter().map(|row| row.id).collect())
+            .await?;
+
+        let views = rows
+            .into_iter()
+            .map(|row| ArticleView {
+                category: row
+                    .category_id
+                    .zip(row.category_name)
+                    .map(|(id, name)| ArticleCategoryRef { id, name }),
+                tags: tags.remove(&row.id).unwrap_or_default(),
+                id: row.id,
+                user_id: row.user_id,
+                title: row.title,
+                body: row.body,
+                status: row.status,
+                category_id: row.category_id,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            })
+            .collect();
+
+        Ok(views)
+    }
 }
 
 #[async_trait]
-impl IArticleListQueryService for ArticleListQueryService {
+impl IArticleQueryService for ArticleQueryService {
+    async fn find(
+        &self,
+        article_id: Uuid,
+        filter: ArticleFindFilter,
+    ) -> Result<ArticleView, QueryServiceError> {
+        let mut qb = QueryBuilder::new(SELECT_ARTICLE_VIEW);
+        qb.push(" AND a.id = ").push_bind(article_id);
+
+        if let Some(user_id) = filter.user_id {
+            qb.push(" AND a.user_id = ").push_bind(user_id);
+        }
+        if let Some(status) = filter.status {
+            qb.push(" AND a.status = ").push_bind(status);
+        }
+
+        let row = qb
+            .build_query_as::<ArticleViewRow>()
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| QueryServiceError::Unknown(Box::new(e)))?
+            .ok_or(QueryServiceError::NotFound)?;
+
+        let mut views = self.into_views(vec![row]).await?;
+        Ok(views.remove(0))
+    }
+
     async fn all(
         &self,
         filter: ArticleListFilter,
         pagination: Pagination,
-    ) -> Result<(Vec<ArticleListItem>, ItemCount), QueryServiceError> {
+    ) -> Result<(Vec<ArticleView>, ItemCount), QueryServiceError> {
         let (sort_column, cursor_operator, direction) = sort_spec(filter.sort);
 
         // find articles
-        let mut qb = QueryBuilder::new(
-            r#"
-            SELECT
-                a.id,
-                a.user_id,
-                a.title,
-                a.body,
-                a.status,
-                a.category_id,
-                c.name AS category_name,
-                a.created_at,
-                a.updated_at
-            FROM articles AS a
-            LEFT JOIN categories AS c ON c.id = a.category_id
-            WHERE TRUE
-            "#,
-        );
+        let mut qb = QueryBuilder::new(SELECT_ARTICLE_VIEW);
 
         // build conditions
         self.push_article_condition(&mut qb, &filter);
@@ -213,34 +274,12 @@ impl IArticleListQueryService for ArticleListQueryService {
         qb.push(" LIMIT ").push_bind(pagination.per_page);
 
         let rows = qb
-            .build_query_as::<ArticleListRow>()
+            .build_query_as::<ArticleViewRow>()
             .fetch_all(&self.pool)
             .await
             .map_err(|e| QueryServiceError::Unknown(Box::new(e)))?;
 
-        // find tags of the articles in a single query to avoid N+1
-        let mut tags = self
-            .find_tags(rows.iter().map(|row| row.id).collect())
-            .await?;
-
-        let articles = rows
-            .into_iter()
-            .map(|row| ArticleListItem {
-                category: row
-                    .category_id
-                    .zip(row.category_name)
-                    .map(|(id, name)| ArticleCategoryRef { id, name }),
-                tags: tags.remove(&row.id).unwrap_or_default(),
-                id: row.id,
-                user_id: row.user_id,
-                title: row.title,
-                body: row.body,
-                status: row.status,
-                category_id: row.category_id,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-            })
-            .collect();
+        let articles = self.into_views(rows).await?;
 
         // count total articles
         let mut qb = QueryBuilder::new(
@@ -288,7 +327,7 @@ mod test {
     /// A test user with their own categories, tags and articles. All rows are removed on drop.
     struct Fixture {
         pool: PgPool,
-        query_service: ArticleListQueryService,
+        query_service: ArticleQueryService,
         user_id: Uuid,
         runtime_handle: tokio::runtime::Handle,
     }
@@ -309,7 +348,7 @@ mod test {
                     .expect("failed to insert user");
 
             Self {
-                query_service: ArticleListQueryService::new(pool.clone()),
+                query_service: ArticleQueryService::new(pool.clone()),
                 pool,
                 user_id,
                 runtime_handle: tokio::runtime::Handle::current(),
@@ -742,6 +781,71 @@ mod test {
                 .await;
             assert_eq!(ids, expected[1..].to_vec(), "sort={:?} with cursor", sort);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_find_embeds_category_and_tags() {
+        let f = Fixture::new().await;
+        let category_id = f.insert_category().await;
+        let tag = f.insert_tag().await;
+        let article_id = f
+            .insert_article(
+                "find",
+                ArticleStatus::Published,
+                Some(category_id),
+                &[tag],
+                "2026-10-01T00:00:00Z",
+            )
+            .await;
+
+        let article = f
+            .query_service
+            .find(article_id, ArticleFindFilter::default())
+            .await
+            .unwrap();
+
+        assert_eq!(article.id, article_id);
+        assert_eq!(article.category.unwrap().id, category_id);
+        assert_eq!(
+            article.tags.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![tag]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_find_not_matching_filter_is_not_found() {
+        let f = Fixture::new().await;
+        let draft_id = f
+            .insert_article(
+                "draft",
+                ArticleStatus::Draft,
+                None,
+                &[],
+                "2026-10-01T00:00:00Z",
+            )
+            .await;
+
+        for filter in [
+            ArticleFindFilter {
+                status: Some(ArticleStatus::Published),
+                ..Default::default()
+            },
+            ArticleFindFilter {
+                user_id: Some(Uuid::new_v4()),
+                ..Default::default()
+            },
+        ] {
+            let result = f.query_service.find(draft_id, filter).await;
+            assert!(matches!(result, Err(QueryServiceError::NotFound)));
+        }
+
+        let result = f
+            .query_service
+            .find(Uuid::new_v4(), ArticleFindFilter::default())
+            .await;
+        assert!(matches!(result, Err(QueryServiceError::NotFound)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

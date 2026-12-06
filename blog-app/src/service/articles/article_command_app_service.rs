@@ -2,8 +2,8 @@ use crate::service::error::UsecaseError;
 use blog_domain::{
     model::{
         articles::{
-            article::{Article, ArticleStatus, NewArticle, UpdateArticle},
-            i_article_repository::{ArticleFilter, IArticleRepository},
+            article::{Article, NewArticle, UpdateArticle},
+            i_article_repository::IArticleRepository,
         },
         common::pagination::Pagination,
         tags::i_tag_repository::{ITagRepository, TagFilter},
@@ -13,7 +13,10 @@ use blog_domain::{
 use sqlx::types::Uuid;
 use std::collections::HashSet;
 
-pub struct ArticleAppService<T, U>
+/// Command use cases of articles.
+/// They go through the Article aggregate (repository and domain service).
+/// Read use cases are in `ArticleQueryAppService`.
+pub struct ArticleCommandAppService<T, U>
 where
     T: IArticleRepository,
     U: ITagRepository,
@@ -23,7 +26,7 @@ where
     article_service: ArticleService<T>,
 }
 
-impl<T: IArticleRepository, U: ITagRepository> ArticleAppService<T, U>
+impl<T, U> ArticleCommandAppService<T, U>
 where
     T: IArticleRepository,
     U: ITagRepository,
@@ -43,33 +46,6 @@ where
         payload: NewArticle,
     ) -> Result<Article, UsecaseError> {
         Ok(self.article_repository.create(user_id, payload).await?)
-    }
-
-    /// Business Rule: Anyone can read published articles
-    pub async fn find_published(&self, article_id: Uuid) -> Result<Article, UsecaseError> {
-        let article_filter = ArticleFilter {
-            status: Some(ArticleStatus::Published),
-            ..Default::default()
-        };
-
-        Ok(self
-            .article_repository
-            .find(article_id, article_filter)
-            .await?)
-    }
-
-    /// Business Rule: A user can read their own articles regardless of status.
-    /// Other users' articles are treated as not found to hide their existence.
-    pub async fn find_own(&self, user_id: Uuid, article_id: Uuid) -> Result<Article, UsecaseError> {
-        let article_filter = ArticleFilter {
-            user_id: Some(user_id),
-            ..Default::default()
-        };
-
-        Ok(self
-            .article_repository
-            .find(article_id, article_filter)
-            .await?)
     }
 
     pub async fn update_with_auth(

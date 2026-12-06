@@ -1,6 +1,4 @@
-use crate::query_service::{
-    article_list::article_list_dto::ArticleListItem, error::QueryServiceError,
-};
+use crate::query_service::{article::article_view::ArticleView, error::QueryServiceError};
 use async_trait::async_trait;
 use blog_domain::model::{
     articles::article::ArticleStatus,
@@ -41,6 +39,14 @@ pub struct ArticleListFilter {
     pub sort: ArticleSort,
 }
 
+/// Conditions for finding a single article.
+/// An article that does not match is treated as not found.
+#[derive(Debug, Default, Clone)]
+pub struct ArticleFindFilter {
+    pub user_id: Option<Uuid>,
+    pub status: Option<ArticleStatus>,
+}
+
 fn validate_created_range(filter: &ArticleListFilter) -> Result<(), ValidationError> {
     if let (Some(from), Some(to)) = (filter.created_from, filter.created_to) {
         if from >= to {
@@ -54,14 +60,17 @@ fn validate_created_range(filter: &ArticleListFilter) -> Result<(), ValidationEr
 }
 
 #[async_trait]
-pub trait IArticleListQueryService:
-    Clone + std::marker::Send + std::marker::Sync + 'static
-{
+pub trait IArticleQueryService: Clone + std::marker::Send + std::marker::Sync + 'static {
+    async fn find(
+        &self,
+        article_id: Uuid,
+        filter: ArticleFindFilter,
+    ) -> Result<ArticleView, QueryServiceError>;
     async fn all(
         &self,
         filter: ArticleListFilter,
         pagination: Pagination,
-    ) -> Result<(Vec<ArticleListItem>, ItemCount), QueryServiceError>;
+    ) -> Result<(Vec<ArticleView>, ItemCount), QueryServiceError>;
 }
 
 #[cfg(test)]

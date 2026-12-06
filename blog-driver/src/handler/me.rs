@@ -13,10 +13,8 @@ use axum::{
 };
 use blog_app::{
     llm::i_summary_generator::ISummaryGenerator,
-    query_service::article_list::i_article_list_query_service::{
-        ArticleListFilter, IArticleListQueryService,
-    },
-    service::articles::{ArticleAppService, ArticleListAppService},
+    query_service::article::i_article_query_service::{ArticleListFilter, IArticleQueryService},
+    service::articles::ArticleQueryAppService,
     service::summaries::summary_app_service::SummaryAppService,
     service::tokens::token_app_service::TokenAppService,
 };
@@ -25,7 +23,6 @@ use blog_domain::model::{
         i_article_repository::IArticleRepository,
         i_article_summary_repository::IArticleSummaryRepository,
     },
-    tags::i_tag_repository::ITagRepository,
     tokens::{i_token_repository::ITokenRepository, token_string::AccessTokenString},
 };
 use std::sync::Arc;
@@ -33,16 +30,16 @@ use uuid::Uuid;
 
 #[tracing::instrument(
     name = "all_my_articles",
-    skip(article_list_app_service, token_app_service, token)
+    skip(article_query_app_service, token_app_service, token)
 )]
 pub async fn all_my_articles<Q, U>(
-    Extension(article_list_app_service): Extension<Arc<ArticleListAppService<Q>>>,
+    Extension(article_query_app_service): Extension<Arc<ArticleQueryAppService<Q>>>,
     Extension(token_app_service): Extension<Arc<TokenAppService<U>>>,
     AuthToken(token): AuthToken<AccessTokenString>,
     ValidatedQueryParam(param): ValidatedQueryParam<PagedFilterQueryParam<ArticleListFilter>>,
 ) -> Result<impl IntoResponse, AppError>
 where
-    Q: IArticleListQueryService,
+    Q: IArticleQueryService,
     U: ITokenRepository,
 {
     let access_token_data = token_app_service
@@ -54,7 +51,7 @@ where
     // To check if there is a next page
     pagination.per_page += 1;
 
-    let (mut articles, total) = article_list_app_service
+    let (mut articles, total) = article_query_app_service
         .all_own(
             access_token_data.claims.sub(),
             param.filter,
@@ -76,25 +73,24 @@ where
 
 #[tracing::instrument(
     name = "find_my_article",
-    skip(article_app_service, token_app_service, token)
+    skip(article_query_app_service, token_app_service, token)
 )]
-pub async fn find_my_article<T, U, W>(
-    Extension(article_app_service): Extension<Arc<ArticleAppService<T, W>>>,
+pub async fn find_my_article<Q, U>(
+    Extension(article_query_app_service): Extension<Arc<ArticleQueryAppService<Q>>>,
     Extension(token_app_service): Extension<Arc<TokenAppService<U>>>,
     AuthToken(token): AuthToken<AccessTokenString>,
     Path(article_id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError>
 where
-    T: IArticleRepository,
+    Q: IArticleQueryService,
     U: ITokenRepository,
-    W: ITagRepository,
 {
     let access_token_data = token_app_service
         .verify_access_token(token)
         .await
         .map_err(AppError::from)?;
 
-    let article = article_app_service
+    let article = article_query_app_service
         .find_own(access_token_data.claims.sub(), article_id)
         .await
         .map_err(AppError::from)?;
