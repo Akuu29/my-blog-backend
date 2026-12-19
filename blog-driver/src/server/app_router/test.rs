@@ -1,5 +1,5 @@
 //! Router-level tests for the article visibility rules of public (`/articles`) and
-//! owner (`/me/articles`) endpoints. They run against a real database:
+//! owner (`/me/articles`) endpoints, and for creating / renaming tags and categories. They run against a real database:
 //! `cargo test -p blog-driver --features database-test`
 
 use super::AppRouter;
@@ -7,7 +7,10 @@ use crate::server::app_state::AppState;
 use axum::{
     Extension, Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header::AUTHORIZATION},
+    http::{
+        Method, Request, StatusCode,
+        header::{AUTHORIZATION, CONTENT_TYPE},
+    },
 };
 use axum_extra::extract::cookie::Key;
 use blog_adapter::{
@@ -15,7 +18,11 @@ use blog_adapter::{
     db::{
         article_summaries::article_summary_repository::ArticleSummaryRepository,
         articles::article_repository::ArticleRepository,
-        query_service::article::article_query_service::ArticleQueryService,
+        categories::category_repository::CategoryRepository,
+        query_service::{
+            article::article_query_service::ArticleQueryService,
+            tags_attached_article::tags_attached_article_query_service::TagsAttachedArticleQueryService,
+        },
         tags::tag_repository::TagRepository,
     },
     idp::tokens::token_repository::TokenRepository,
@@ -25,7 +32,9 @@ use blog_app::{
     llm::{error::SummaryGeneratorError, i_summary_generator::ISummaryGenerator},
     service::{
         articles::{ArticleCommandAppService, ArticleQueryAppService},
+        categories::category_app_service::CategoryAppService,
         summaries::summary_app_service::SummaryAppService,
+        tags::tag_app_service::TagAppService,
         tokens::token_app_service::TokenAppService,
     },
 };
@@ -128,12 +137,23 @@ impl Fixture {
             request = request.header(AUTHORIZATION, format!("Bearer {}", token));
         }
 
-        let response = self
-            .router
-            .clone()
-            .oneshot(request.body(Body::empty()).unwrap())
-            .await
+        self.send(request.body(Body::empty()).unwrap()).await
+    }
+
+    /// Send `{"name": name}` as "me"
+    async fn send_name(&self, method: Method, uri: &str, name: &str) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(AUTHORIZATION, format!("Bearer {}", self.my_token))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "name": name }).to_string()))
             .unwrap();
+        self.send(request).await
+    }
+
+    async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
+        let response = self.router.clone().oneshot(request).await.unwrap();
 
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -160,6 +180,7 @@ impl Drop for Fixture {
                         "DELETE FROM tagged_articles WHERE article_id IN (SELECT id FROM articles WHERE user_id = ANY($1))",
                         "DELETE FROM articles WHERE user_id = ANY($1)",
                         "DELETE FROM tags WHERE user_id = ANY($1)",
+                        "DELETE FROM categories WHERE user_id = ANY($1)",
                         "DELETE FROM users WHERE id = ANY($1)",
                     ];
                     for query in queries {
@@ -219,9 +240,22 @@ fn build_router(pool: PgPool, token_app_service: TokenAppService<TokenRepository
         summary_app_service,
     );
 
+    let category_router = AppRouter::create_category_router::<TokenRepository, CategoryRepository>(
+        CategoryAppService::new(CategoryRepository::new(pool.clone())),
+    );
+    let tag_router = AppRouter::create_tag_router::<
+        TokenRepository,
+        TagRepository,
+        TagsAttachedArticleQueryService,
+    >(TagsAttachedArticleQueryService::new(pool.clone()));
+    let tag_app_service = Arc::new(TagAppService::new(TagRepository::new(pool)));
+
     Router::new()
         .nest("/articles", articles_router)
         .nest("/me", me_router)
+        .nest("/categories", category_router)
+        .nest("/tags", tag_router)
+        .layer(Extension(tag_app_service))
         .layer(Extension(Arc::new(token_app_service)))
         .with_state(AppState::new(Key::from(&[0u8; 64])))
 }
@@ -533,4 +567,68 @@ async fn test_me_summary_of_own_draft_and_other_users_article() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ---- tags / categories ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_rename_tag() {
+    let f = Fixture::new().await;
+    let uri = format!("/tags/{}", f.me.tag_id);
+
+    let (status, body) = f.send_name(Method::PATCH, &uri, "renamed").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["id"], f.me.tag_id.to_string());
+    assert_eq!(body["name"], "renamed");
+
+    // renaming to the current name is not a conflict
+    let (status, _) = f.send_name(Method::PATCH, &uri, "renamed").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // an empty name is rejected
+    let (status, _) = f.send_name(Method::PATCH, &uri, "").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_rename_tag_requires_ownership() {
+    let f = Fixture::new().await;
+
+    let uri = format!("/tags/{}", f.other.tag_id);
+    let (status, _) = f.send_name(Method::PATCH, &uri, "renamed").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let uri = format!("/tags/{}", Uuid::new_v4());
+    let (status, _) = f.send_name(Method::PATCH, &uri, "renamed").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_duplicate_tag_name_is_conflict() {
+    let f = Fixture::new().await;
+    assert_duplicate_name_is_conflict(&f, "/tags").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_duplicate_category_name_is_conflict() {
+    let f = Fixture::new().await;
+    assert_duplicate_name_is_conflict(&f, "/categories").await;
+}
+
+async fn assert_duplicate_name_is_conflict(f: &Fixture, uri: &str) {
+    let (status, _) = f.send_name(Method::POST, uri, "first").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, second) = f.send_name(Method::POST, uri, "second").await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = f.send_name(Method::POST, uri, "first").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let second_uri = format!("{}/{}", uri, second["id"].as_str().unwrap());
+    let (status, body) = f.send_name(Method::PATCH, &second_uri, "first").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // names are case-sensitive
+    let (status, _) = f.send_name(Method::PATCH, &second_uri, "First").await;
+    assert_eq!(status, StatusCode::OK);
 }

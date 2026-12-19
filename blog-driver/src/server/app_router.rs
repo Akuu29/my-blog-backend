@@ -7,7 +7,7 @@ use crate::{
 use axum::extract::DefaultBodyLimit;
 use axum::{
     Extension, Router, middleware,
-    routing::{delete, get, patch, post, put},
+    routing::{get, patch, post, put},
 };
 use blog_app::{
     llm::i_summary_generator::ISummaryGenerator,
@@ -274,7 +274,10 @@ impl AppRouter {
     {
         Router::new()
             .route("/", post(tag::create::<U, T>).get(tag::all::<U>))
-            .route("/:tag_id", delete(tag::delete::<U, T>))
+            .route(
+                "/:tag_id",
+                patch(tag::update::<U, T>).delete(tag::delete::<U, T>),
+            )
             .route(
                 "/article/:article_id",
                 get(tag::find_tags_by_article_id::<V>),
