@@ -407,6 +407,7 @@ dependencies = [
  "serde_with",
  "sqlx",
  "thiserror 2.0.18",
+ "tokio",
  "uuid",
  "validator",
 ]
@@ -454,6 +455,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.18",
  "tokio",
+ "tower",
  "tower-http 0.5.2",
  "tracing",
  "tracing-subscriber",

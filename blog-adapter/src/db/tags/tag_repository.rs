@@ -1,13 +1,14 @@
+use crate::db::error::map_write_error;
 use async_trait::async_trait;
 use blog_domain::{
+    model::error::RepositoryError,
     model::{
         common::{item_count::ItemCount, pagination::Pagination},
         tags::{
             i_tag_repository::{ITagRepository, TagFilter},
-            tag::{NewTag, Tag},
+            tag::{NewTag, Tag, UpdateTag},
         },
     },
-    model::error::RepositoryError,
 };
 use sqlx::QueryBuilder;
 use uuid::Uuid;
@@ -75,7 +76,7 @@ impl ITagRepository for TagRepository {
         .bind(user_id)
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| RepositoryError::Unknown(Box::new(e)))?;
+        .map_err(map_write_error)?;
 
         Ok(tag)
     }
@@ -186,6 +187,31 @@ impl ITagRepository for TagRepository {
             .map_err(|e| RepositoryError::Unknown(Box::new(e)))?;
 
         Ok((tags, total))
+    }
+
+    async fn update(&self, tag_id: Uuid, payload: UpdateTag) -> Result<Tag, RepositoryError> {
+        let tag = sqlx::query_as::<_, Tag>(
+            r#"
+            UPDATE tags
+            SET
+                name = $1
+            WHERE id = $2
+            RETURNING
+                id,
+                user_id,
+                name,
+                created_at,
+                updated_at
+            ;
+            "#,
+        )
+        .bind(payload.name)
+        .bind(tag_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_write_error)?;
+
+        Ok(tag)
     }
 
     async fn delete(&self, tag_id: Uuid) -> Result<(), RepositoryError> {
@@ -444,6 +470,79 @@ mod test {
         let result = repository.find(non_existent_id).await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_create_tag_with_duplicate_name_is_conflict() {
+        let (_, repository, user_uuid) = setup().await;
+        let mut guard = TestTagGuard::new(&repository);
+
+        let name = format!("dup-{}", &Uuid::new_v4().to_string()[0..8]);
+        let tag = create_test_tag(&repository, user_uuid, &name).await;
+        guard.track(tag.id);
+
+        let result = repository.create(user_uuid, NewTag { name }).await;
+
+        assert!(matches!(result, Err(RepositoryError::Conflict)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_update_tag() {
+        let (_, repository, user_uuid) = setup().await;
+        let mut guard = TestTagGuard::new(&repository);
+
+        let tag = create_test_tag(
+            &repository,
+            user_uuid,
+            &format!("old-{}", &Uuid::new_v4().to_string()[0..8]),
+        )
+        .await;
+        guard.track(tag.id);
+
+        let name = format!("new-{}", &Uuid::new_v4().to_string()[0..8]);
+        let payload = UpdateTag { name: name.clone() };
+        let updated_tag = repository.update(tag.id, payload).await.unwrap();
+
+        assert_eq!(updated_tag.id, tag.id);
+        assert_eq!(updated_tag.user_id, user_uuid);
+        assert_eq!(updated_tag.name, name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_update_tag_to_duplicate_name_is_conflict() {
+        let (_, repository, user_uuid) = setup().await;
+        let mut guard = TestTagGuard::new(&repository);
+
+        let name = format!("dup-{}", &Uuid::new_v4().to_string()[0..8]);
+        let tag1 = create_test_tag(&repository, user_uuid, &name).await;
+        guard.track(tag1.id);
+        let tag2 = create_test_tag(
+            &repository,
+            user_uuid,
+            &format!("org-{}", &Uuid::new_v4().to_string()[0..8]),
+        )
+        .await;
+        guard.track(tag2.id);
+
+        let result = repository.update(tag2.id, UpdateTag { name }).await;
+
+        assert!(matches!(result, Err(RepositoryError::Conflict)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_update_tag_not_found() {
+        let (_, repository, _) = setup().await;
+
+        let payload = UpdateTag {
+            name: "not-found".to_string(),
+        };
+        let result = repository.update(Uuid::new_v4(), payload).await;
+
+        assert!(matches!(result, Err(RepositoryError::NotFound)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1,7 +1,7 @@
 use crate::model::{
     common::{item_count::ItemCount, pagination::Pagination},
     error::RepositoryError,
-    tags::tag::{NewTag, Tag},
+    tags::tag::{NewTag, Tag, UpdateTag},
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -30,5 +30,6 @@ pub trait ITagRepository: Clone + std::marker::Send + std::marker::Sync + 'stati
         tag_filter: TagFilter,
         pagination: Pagination,
     ) -> Result<(Vec<Tag>, ItemCount), RepositoryError>;
+    async fn update(&self, tag_id: Uuid, payload: UpdateTag) -> Result<Tag, RepositoryError>;
     async fn delete(&self, tag_id: Uuid) -> Result<(), RepositoryError>;
 }

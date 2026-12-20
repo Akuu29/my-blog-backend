@@ -1,5 +1,5 @@
 use crate::{
-    handler::{article, category, comment, image, tag, token, user},
+    handler::{article, category, comment, image, me, tag, token, user},
     middleware::logging::logging_middleware,
     server::app_state::AppState,
     service::cookie_service::CookieService,
@@ -7,21 +7,23 @@ use crate::{
 use axum::extract::DefaultBodyLimit;
 use axum::{
     Extension, Router, middleware,
-    routing::{delete, get, patch, post, put},
+    routing::{get, patch, post, put},
 };
 use blog_app::{
     llm::i_summary_generator::ISummaryGenerator,
     query_service::{
-        articles_by_tag::i_articles_by_tag_query_service::IArticlesByTagQueryService,
+        article::i_article_query_service::IArticleQueryService,
         tags_attached_article::i_tags_attached_article_query_service::ITagsAttachedArticleQueryService,
     },
     service::{
-        articles::article_app_service::ArticleAppService,
+        articles::{ArticleCommandAppService, ArticleQueryAppService},
         categories::category_app_service::CategoryAppService,
         comments::comment_app_service::CommentAppService,
         images::image_app_service::ImageAppService,
-        summaries::summary_app_service::SummaryAppService, tags::tag_app_service::TagAppService,
-        tokens::token_app_service::TokenAppService, users::user_app_service::UserAppService,
+        summaries::summary_app_service::SummaryAppService,
+        tags::tag_app_service::TagAppService,
+        tokens::token_app_service::TokenAppService,
+        users::user_app_service::UserAppService,
     },
 };
 use blog_domain::config::EmailConfig;
@@ -52,7 +54,7 @@ impl AppRouter {
         CommentRepo,
         CategoryRepo,
         TagRep,
-        ArticleByTagQS,
+        ArticleQS,
         TagsAttachedArticleQS,
         ImageRepo,
         SummaryRepo,
@@ -64,11 +66,11 @@ impl AppRouter {
         email_config: EmailConfig,
         token_app_service: TokenAppService<TokenRepo>,
         user_app_service: UserAppService<UserRepo>,
-        article_app_service: ArticleAppService<ArticleRepo, TagRep>,
+        article_command_app_service: ArticleCommandAppService<ArticleRepo, TagRep>,
+        article_query_app_service: ArticleQueryAppService<ArticleQS>,
         comment_app_service: CommentAppService<CommentRepo>,
         category_app_service: CategoryAppService<CategoryRepo>,
         tag_app_service: TagAppService<TagRep>,
-        article_by_tag_query_service: ArticleByTagQS,
         tags_attached_article_query_service: TagsAttachedArticleQS,
         image_app_service: ImageAppService<ImageRepo>,
         summary_app_service: SummaryAppService<ArticleRepo, SummaryRepo, SummaryGen>,
@@ -81,24 +83,34 @@ impl AppRouter {
         CommentRepo: ICommentRepository,
         CategoryRepo: ICategoryRepository,
         TagRep: ITagRepository,
-        ArticleByTagQS: IArticlesByTagQueryService,
+        ArticleQS: IArticleQueryService,
         TagsAttachedArticleQS: ITagsAttachedArticleQueryService,
         ImageRepo: IImageRepository,
         SummaryRepo: IArticleSummaryRepository,
         SummaryGen: ISummaryGenerator,
     {
+        // shared between the articles and me routers
+        let article_command_app_service = Arc::new(article_command_app_service);
+        let article_query_app_service = Arc::new(article_query_app_service);
+        let summary_app_service = Arc::new(summary_app_service);
+
         let token_router = Self::create_token_router::<TokenRepo, UserRepo>();
         let users_router = Self::create_users_router::<TokenRepo, UserRepo>();
+        let me_router =
+            Self::create_me_router::<TokenRepo, ArticleRepo, ArticleQS, SummaryRepo, SummaryGen>(
+                article_query_app_service.clone(),
+                summary_app_service.clone(),
+            );
         let articles_router = Self::create_articles_router::<
             TokenRepo,
             ArticleRepo,
-            ArticleByTagQS,
+            ArticleQS,
             TagRep,
             SummaryRepo,
             SummaryGen,
         >(
-            article_app_service,
-            article_by_tag_query_service,
+            article_command_app_service,
+            article_query_app_service,
             summary_app_service,
         );
         let comments_router =
@@ -114,6 +126,7 @@ impl AppRouter {
             .route("/hello-world", get(|| async { "Hello, world!" }))
             .nest("/token", token_router)
             .nest("/users", users_router)
+            .nest("/me", me_router)
             .nest("/articles", articles_router)
             .nest("/comments", comments_router)
             .nest("/categories", category_router)
@@ -159,15 +172,37 @@ impl AppRouter {
             )
     }
 
-    fn create_articles_router<T, U, V, X, S, G>(
-        article_app_service: ArticleAppService<U, X>,
-        article_by_tag_query_service: V,
-        summary_app_service: SummaryAppService<U, S, G>,
+    fn create_me_router<T, U, V, S, G>(
+        article_query_app_service: Arc<ArticleQueryAppService<V>>,
+        summary_app_service: Arc<SummaryAppService<U, S, G>>,
     ) -> Router<AppState>
     where
         T: ITokenRepository,
         U: IArticleRepository,
-        V: IArticlesByTagQueryService,
+        V: IArticleQueryService,
+        S: IArticleSummaryRepository,
+        G: ISummaryGenerator,
+    {
+        Router::new()
+            .route("/articles", get(me::all_my_articles::<V, T>))
+            .route("/articles/:article_id", get(me::find_my_article::<V, T>))
+            .route(
+                "/articles/:article_id/summary",
+                get(me::find_my_summary::<U, T, S, G>),
+            )
+            .route_layer(Extension(summary_app_service))
+            .route_layer(Extension(article_query_app_service))
+    }
+
+    fn create_articles_router<T, U, V, X, S, G>(
+        article_command_app_service: Arc<ArticleCommandAppService<U, X>>,
+        article_query_app_service: Arc<ArticleQueryAppService<V>>,
+        summary_app_service: Arc<SummaryAppService<U, S, G>>,
+    ) -> Router<AppState>
+    where
+        T: ITokenRepository,
+        U: IArticleRepository,
+        V: IArticleQueryService,
         X: ITagRepository,
         S: IArticleSummaryRepository,
         G: ISummaryGenerator,
@@ -175,11 +210,11 @@ impl AppRouter {
         Router::new()
             .route(
                 "/",
-                get(article::all_articles::<U, X>).post(article::create_article::<U, T, X>),
+                get(article::all_articles::<V>).post(article::create_article::<U, T, X>),
             )
             .route(
                 "/:article_id",
-                get(article::find_article::<U, X>)
+                get(article::find_article::<V>)
                     .patch(article::update_article::<U, T, X>)
                     .delete(article::delete_article::<U, T, X>),
             )
@@ -190,10 +225,9 @@ impl AppRouter {
                     .post(article::generate_summary::<U, T, S, G>)
                     .delete(article::delete_summary::<U, T, S, G>),
             )
-            .route("/tags", get(article::find_articles_by_tag::<V>))
-            .route_layer(Extension(Arc::new(summary_app_service)))
-            .route_layer(Extension(Arc::new(article_app_service)))
-            .route_layer(Extension(Arc::new(article_by_tag_query_service)))
+            .route_layer(Extension(summary_app_service))
+            .route_layer(Extension(article_command_app_service))
+            .route_layer(Extension(article_query_app_service))
     }
 
     fn create_comments_router<T, U>(comment_app_service: CommentAppService<T>) -> Router<AppState>
@@ -240,7 +274,10 @@ impl AppRouter {
     {
         Router::new()
             .route("/", post(tag::create::<U, T>).get(tag::all::<U>))
-            .route("/:tag_id", delete(tag::delete::<U, T>))
+            .route(
+                "/:tag_id",
+                patch(tag::update::<U, T>).delete(tag::delete::<U, T>),
+            )
             .route(
                 "/article/:article_id",
                 get(tag::find_tags_by_article_id::<V>),
@@ -262,3 +299,7 @@ impl AppRouter {
             .route_layer(Extension(Arc::new(image_app_service)))
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "database-test")]
+mod test;

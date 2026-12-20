@@ -1,2 +1,2 @@
-pub mod articles_by_tag;
+pub mod article;
 pub mod tags_attached_article;

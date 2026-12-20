@@ -17,7 +17,7 @@ use blog_app::{
 use blog_domain::model::{
     tags::{
         i_tag_repository::{ITagRepository, TagFilter},
-        tag::NewTag,
+        tag::{NewTag, UpdateTag},
     },
     tokens::{i_token_repository::ITokenRepository, token_string::AccessTokenString},
 };
@@ -76,6 +76,32 @@ where
     let paged_body = PagedBody::new(tags, next_cursor, has_next, total.value());
 
     let body = serde_json::to_string(&paged_body).map_err(|e| AppError::Unknown(e.into()))?;
+    Ok(ApiResponse::json(StatusCode::OK, body, None))
+}
+
+#[tracing::instrument(name = "update_tag", skip(tag_app_service, token_app_service, token))]
+pub async fn update<T, U>(
+    Extension(tag_app_service): Extension<Arc<TagAppService<T>>>,
+    Extension(token_app_service): Extension<Arc<TokenAppService<U>>>,
+    AuthToken(token): AuthToken<AccessTokenString>,
+    Path(tag_id): Path<Uuid>,
+    ValidatedJson(payload): ValidatedJson<UpdateTag>,
+) -> Result<impl IntoResponse, AppError>
+where
+    T: ITagRepository,
+    U: ITokenRepository,
+{
+    let access_token_data = token_app_service
+        .verify_access_token(token)
+        .await
+        .map_err(AppError::from)?;
+
+    let tag = tag_app_service
+        .update_with_auth(access_token_data.claims.sub(), tag_id, payload)
+        .await
+        .map_err(AppError::from)?;
+
+    let body = serde_json::to_string(&tag).map_err(|e| AppError::Unknown(e.into()))?;
     Ok(ApiResponse::json(StatusCode::OK, body, None))
 }
 

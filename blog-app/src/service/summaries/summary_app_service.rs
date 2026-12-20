@@ -3,7 +3,7 @@ use blog_domain::{
     model::articles::{
         article::ArticleStatus,
         article_summary::{ArticleSummary, NewArticleSummary, SummaryLanguage},
-        i_article_repository::IArticleRepository,
+        i_article_repository::{ArticleFilter, IArticleRepository},
         i_article_summary_repository::IArticleSummaryRepository,
     },
     service::articles::ArticleService,
@@ -91,7 +91,34 @@ where
         Ok(summary)
     }
 
-    pub async fn find(&self, article_id: Uuid) -> Result<ArticleSummary, UsecaseError> {
+    /// Business Rule: Anyone can read summaries of published articles
+    pub async fn find_published(&self, article_id: Uuid) -> Result<ArticleSummary, UsecaseError> {
+        let article_filter = ArticleFilter {
+            status: Some(ArticleStatus::Published),
+            ..Default::default()
+        };
+        self.article_repository
+            .find(article_id, article_filter)
+            .await?;
+
+        let summary = self.summary_repository.find(article_id).await?;
+        Ok(summary)
+    }
+
+    /// Business Rule: A user can read summaries of their own articles regardless of status
+    pub async fn find_own(
+        &self,
+        user_id: Uuid,
+        article_id: Uuid,
+    ) -> Result<ArticleSummary, UsecaseError> {
+        let article_filter = ArticleFilter {
+            user_id: Some(user_id),
+            ..Default::default()
+        };
+        self.article_repository
+            .find(article_id, article_filter)
+            .await?;
+
         let summary = self.summary_repository.find(article_id).await?;
         Ok(summary)
     }

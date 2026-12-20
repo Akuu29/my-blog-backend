@@ -16,3 +16,6 @@ serde_with.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 jsonwebtoken = "9.3.0"
+
+[dev-dependencies]
+tokio = { version = "1.37.0", features = ["macros", "rt"] }
