@@ -3,9 +3,9 @@ use blog_domain::{
     model::{
         articles::{
             article::{Article, NewArticle, UpdateArticle},
-            i_article_repository::{ArticleFilter, IArticleRepository},
+            i_article_repository::IArticleRepository,
         },
-        common::{item_count::ItemCount, pagination::Pagination},
+        common::pagination::Pagination,
         tags::i_tag_repository::{ITagRepository, TagFilter},
     },
     service::articles::ArticleService,
@@ -13,7 +13,10 @@ use blog_domain::{
 use sqlx::types::Uuid;
 use std::collections::HashSet;
 
-pub struct ArticleAppService<T, U>
+/// Command use cases of articles.
+/// They go through the Article aggregate (repository and domain service).
+/// Read use cases are in `ArticleQueryAppService`.
+pub struct ArticleCommandAppService<T, U>
 where
     T: IArticleRepository,
     U: ITagRepository,
@@ -23,7 +26,7 @@ where
     article_service: ArticleService<T>,
 }
 
-impl<T: IArticleRepository, U: ITagRepository> ArticleAppService<T, U>
+impl<T, U> ArticleCommandAppService<T, U>
 where
     T: IArticleRepository,
     U: ITagRepository,
@@ -43,28 +46,6 @@ where
         payload: NewArticle,
     ) -> Result<Article, UsecaseError> {
         Ok(self.article_repository.create(user_id, payload).await?)
-    }
-
-    pub async fn find(
-        &self,
-        article_id: Uuid,
-        article_filter: ArticleFilter,
-    ) -> Result<Article, UsecaseError> {
-        Ok(self
-            .article_repository
-            .find(article_id, article_filter)
-            .await?)
-    }
-
-    pub async fn all(
-        &self,
-        article_filter: ArticleFilter,
-        pagination: Pagination,
-    ) -> Result<(Vec<Article>, ItemCount), UsecaseError> {
-        Ok(self
-            .article_repository
-            .all(article_filter, pagination)
-            .await?)
     }
 
     pub async fn update_with_auth(

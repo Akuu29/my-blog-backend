@@ -10,7 +10,7 @@ use blog_adapter::{
         comments::comment_repository::CommentRepository,
         images::image_repository::ImageRepository,
         query_service::{
-            articles_by_tag::articles_tag_query_service::ArticlesByTagQueryService,
+            article::article_query_service::ArticleQueryService,
             tags_attached_article::tags_attached_article_query_service::TagsAttachedArticleQueryService,
         },
         tags::tag_repository::TagRepository,
@@ -20,11 +20,17 @@ use blog_adapter::{
     llm::summary_generator::SummaryGenerator,
 };
 use blog_app::service::{
-    articles::article_app_service::ArticleAppService,
+    articles::{
+        article_command_app_service::ArticleCommandAppService,
+        article_query_app_service::ArticleQueryAppService,
+    },
     categories::category_app_service::CategoryAppService,
-    comments::comment_app_service::CommentAppService, images::image_app_service::ImageAppService,
-    summaries::summary_app_service::SummaryAppService, tags::tag_app_service::TagAppService,
-    tokens::token_app_service::TokenAppService, users::user_app_service::UserAppService,
+    comments::comment_app_service::CommentAppService,
+    images::image_app_service::ImageAppService,
+    summaries::summary_app_service::SummaryAppService,
+    tags::tag_app_service::TagAppService,
+    tokens::token_app_service::TokenAppService,
+    users::user_app_service::UserAppService,
 };
 use http::{
     HeaderValue,
@@ -69,10 +75,12 @@ pub async fn run() {
     let http_client = reqwest::Client::new();
 
     // app services
-    let article_app_service = ArticleAppService::new(
+    let article_command_app_service = ArticleCommandAppService::new(
         ArticleRepository::new(pool.clone()),
         TagRepository::new(pool.clone()),
     );
+    let article_query_app_service =
+        ArticleQueryAppService::new(ArticleQueryService::new(pool.clone()));
     let comment_app_service = CommentAppService::new(CommentRepository::new(pool.clone()));
     let user_app_service = UserAppService::new(UserRepository::new(pool.clone()));
     let category_app_service = CategoryAppService::new(CategoryRepository::new(pool.clone()));
@@ -91,7 +99,6 @@ pub async fn run() {
     );
 
     // query services
-    let article_by_tag_query_service = ArticlesByTagQueryService::new(pool.clone());
     let tags_attached_article_query_service = TagsAttachedArticleQueryService::new(pool.clone());
 
     // cookie service (It is a driver layer service)
@@ -126,11 +133,11 @@ pub async fn run() {
         config.email_config,
         token_app_service,
         user_app_service,
-        article_app_service,
+        article_command_app_service,
+        article_query_app_service,
         comment_app_service,
         category_app_service,
         tag_app_service,
-        article_by_tag_query_service,
         tags_attached_article_query_service,
         image_app_service,
         summary_app_service,

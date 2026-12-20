@@ -4,7 +4,7 @@ use blog_domain::{
         common::{item_count::ItemCount, pagination::Pagination},
         tags::{
             i_tag_repository::{ITagRepository, TagFilter},
-            tag::{NewTag, Tag},
+            tag::{NewTag, Tag, UpdateTag},
         },
     },
     service::tags::TagService,
@@ -39,6 +39,18 @@ impl<T: ITagRepository> TagAppService<T> {
         pagination: Pagination,
     ) -> Result<(Vec<Tag>, ItemCount), UsecaseError> {
         Ok(self.repository.all(tag_filter, pagination).await?)
+    }
+
+    pub async fn update_with_auth(
+        &self,
+        user_id: Uuid,
+        tag_id: Uuid,
+        payload: UpdateTag,
+    ) -> Result<Tag, UsecaseError> {
+        // Verify tag ownership
+        self.tag_service.verify_ownership(tag_id, user_id).await?;
+
+        Ok(self.repository.update(tag_id, payload).await?)
     }
 
     pub async fn delete_with_auth(

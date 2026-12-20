@@ -1,3 +1,4 @@
+use crate::db::error::map_write_error;
 use async_trait::async_trait;
 use blog_domain::{
     model::{
@@ -108,7 +109,7 @@ impl ICategoryRepository for CategoryRepository {
         .bind(user_id)
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| RepositoryError::Unknown(Box::new(e)))?;
+        .map_err(map_write_error)?;
 
         Ok(category)
     }
@@ -219,7 +220,7 @@ impl ICategoryRepository for CategoryRepository {
         .bind(category_id)
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| RepositoryError::Unknown(Box::new(e)))?;
+        .map_err(map_write_error)?;
 
         Ok(category)
     }
@@ -469,6 +470,45 @@ mod test {
 
         assert_eq!(updated_category.id, category.id);
         assert_eq!(updated_category.name, updated_name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_create_category_with_duplicate_name_is_conflict() {
+        let (_, repository, user_uuid) = setup().await;
+        let mut guard = TestCategoryGuard::new(&repository);
+
+        let name = format!("duplicate {}", Uuid::new_v4());
+        let category = create_test_category(&repository, user_uuid, &name).await;
+        guard.track(category.id);
+
+        let result = repository.create(user_uuid, NewCategory { name }).await;
+
+        assert!(matches!(result, Err(RepositoryError::Conflict)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[serial]
+    async fn test_update_category_to_duplicate_name_is_conflict() {
+        let (_, repository, user_uuid) = setup().await;
+        let mut guard = TestCategoryGuard::new(&repository);
+
+        let name = format!("duplicate {}", Uuid::new_v4());
+        let category1 = create_test_category(&repository, user_uuid, &name).await;
+        guard.track(category1.id);
+        let category2 = create_test_category(
+            &repository,
+            user_uuid,
+            &format!("original {}", Uuid::new_v4()),
+        )
+        .await;
+        guard.track(category2.id);
+
+        let result = repository
+            .update(category2.id, UpdateCategory { name })
+            .await;
+
+        assert!(matches!(result, Err(RepositoryError::Conflict)));
     }
 
     #[tokio::test(flavor = "multi_thread")]
