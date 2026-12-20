@@ -1,9 +1,9 @@
 # builder
-FROM rust:1.88.0 AS builder
+FROM rust:1.96.0-bookworm AS builder
 
 WORKDIR /usr/src/app
 
-COPY Cargo.toml ./
+COPY Cargo.toml Cargo.lock ./
 COPY blog-driver/Cargo.toml blog-driver/
 COPY blog-app/Cargo.toml blog-app/
 COPY blog-domain/Cargo.toml blog-domain/
@@ -14,7 +14,7 @@ RUN mkdir -p blog-driver/src && echo "fn main() {println!(\"Hello, world!\")}" >
     mkdir -p blog-domain/src && echo "fn main() {println!(\"Hello, world!\")}" > blog-domain/src/main.rs &&\
     mkdir -p blog-adapter/src && echo "fn main() {println!(\"Hello, world!\")}" > blog-adapter/src/main.rs
 
-RUN cargo build --release --color never &&\
+RUN cargo build --release --locked --color never &&\
     rm blog-driver/src/main.rs &&\
     rm blog-app/src/main.rs &&\
     rm blog-domain/src/main.rs &&\
@@ -25,7 +25,7 @@ COPY blog-app/ blog-app/
 COPY blog-domain/ blog-domain/
 COPY blog-adapter blog-adapter/
 
-RUN cargo build --release --color never
+RUN cargo build --release --locked --color never
 
 # stg
 FROM debian:bookworm-slim AS stg
